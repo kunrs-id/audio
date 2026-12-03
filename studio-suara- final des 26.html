@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio Suara – Editor suara manusia offline</title>
+<style>
+:root{--bg:#121826;--pn:#1c2539;--ln:#2e3a55;--tx:#e8edf7;--mu:#97a3bd;--ac:#7cc4ff;--am:#ffb454}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.7rem;margin:8px 0 2px;letter-spacing:-.01em}
+.sub{color:var(--mu);margin:0 0 18px}
+.box{background:var(--pn);border:1px solid var(--ln);border-radius:10px;padding:14px}
+#drop{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-style:dashed}
+#drop.on{border-color:var(--ac)}
+button,.btn{font:inherit;color:var(--tx);background:#26324d;border:1px solid var(--ln);border-radius:8px;padding:7px 13px;cursor:pointer}
+button:hover,.btn:hover{border-color:var(--ac)}
+button:focus-visible,input:focus-visible,.btn:focus-within{outline:2px solid var(--ac);outline-offset:2px}
+.pri{background:var(--ac);color:#08111f;border-color:var(--ac);font-weight:600;padding:10px 20px}
+#info{color:var(--mu);font-size:.9rem}
+canvas{display:block;width:100%;height:150px;margin:14px 0 10px;background:#0d1320;border:1px solid var(--ln);border-radius:10px;cursor:crosshair;touch-action:none}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar .sp{flex:1}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 6px}
+.chips button{border-radius:99px;font-size:.9rem}
+.lbl{color:var(--mu);font-size:.9rem;margin:16px 0 6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.box h2{font-size:1.05rem;margin:0 0 10px}
+.row{margin-bottom:11px}
+.row label{display:flex;justify-content:space-between;gap:8px;font-size:.92rem}
+.row b{color:var(--am);font-weight:600;white-space:nowrap}
+.row input[type=range]{width:100%;accent-color:var(--ac)}
+.ck{display:flex;gap:8px;align-items:center;font-size:.92rem}
+#st{margin-left:12px;color:var(--am)}
+.act{margin-top:18px;display:flex;align-items:center;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<main>
+<h1>Studio suara</h1>
+<p class="sub">Bersihkan, perjelas, dan ubah suara manusia. Semua diproses di perangkat Anda, tanpa internet.</p>
+
+<div id="drop" class="box">
+  <label class="btn"><input type="file" id="fi" accept="audio/*,video/*" hidden>Pilih file audio</label>
+  <button id="rec">Rekam dari mikrofon</button>
+  <span id="info">Atau seret file audio ke sini (mp3, wav, m4a, ogg, webm).</span>
+</div>
+
+<canvas id="cv" aria-label="Gelombang suara"></canvas>
+<div class="bar">
+  <button id="pa">▶ Putar asli</button>
+  <button id="pr">▶ Putar hasil</button>
+  <button id="sp">■ Berhenti</button>
+  <button id="crop">Potong: simpan pilihan</button>
+  <button id="del">Hapus bagian terpilih</button>
+  <span class="sp"></span>
+  <button id="dl">Unduh WAV</button>
+</div>
+<div class="lbl">Seret pada gelombang untuk memilih bagian. Pilihan ikut menentukan bagian yang diputar.</div>
+
+<div class="lbl">Preset cepat</div>
+<div id="pre" class="chips" style="margin-top:0"></div>
+<div id="ctl" class="grid"></div>
+
+<div class="act">
+  <button id="go" class="pri">Terapkan efek</button>
+  <button id="use" style="margin-left:8px">Jadikan hasil sebagai audio dasar</button>
+  <span id="st">Muat audio untuk mulai.</span>
+</div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id),AC=window.AudioContext||window.webkitAudioContext;
+let ac,sr=44100,base=null,res=null,sel=null,drag=null,src=null,playing=false,t0=0,ps=0,mr=null;
+
+/* ---------- Daftar kontrol ---------- */
+// [id, label, min, max, default, satuan]; item dengan 2 elemen = kotak centang
+const G=[
+['Bersihkan suara',[['nr','Hilangkan noise (desis, kipas, AC)',0,100,0,'%'],['gate','Redam suara latar saat tidak bicara',0,100,0,'%'],['focus','Fokus ke suara manusia',0,100,0,'%'],['hum','Hilangkan dengung listrik 50/60 Hz']]],
+['Buat suara merdu',[['warm','Kehangatan suara (bass)',-6,9,0,' dB'],['pres','Kejernihan (presence)',0,9,0,' dB'],['deess','Redam desis huruf s',0,10,0,' dB'],['comp','Perata volume (kompresor)',0,100,0,'%'],['rev','Gema ruangan (reverb)',0,100,0,'%']]],
+['Nada suara',[['pitch','Tinggi nada (semiton, durasi tetap)',-12,12,0,' st']]],
+['Volume',[['vol','Penguat volume',-12,12,0,' dB'],['norm','Normalisasi otomatis'],['fi','Fade in',0,5,0,' dtk'],['fo','Fade out',0,5,0,' dtk']]]
+];
+const P={
+'Bersihkan rekaman':{nr:60,gate:30,focus:30,hum:1,norm:1},
+'Fokus suara manusia':{nr:75,gate:60,focus:80,hum:1,comp:30,pres:2,norm:1},
+'Suara merdu':{nr:45,gate:20,focus:30,warm:4,pres:3,deess:3,comp:45,rev:15,norm:1},
+'Suara pria berat':{pitch:-4,warm:3,norm:1},
+'Suara wanita':{pitch:4,pres:2,norm:1},
+'Suara anak-anak':{pitch:8,pres:2,norm:1},
+'Suara raksasa':{pitch:-10,rev:30,warm:5,norm:1}
+};
+const ids=[];
+$('ctl').innerHTML=G.map(([t,it])=>`<div class="box"><h2>${t}</h2>`+it.map(([id,l,mn,mx,df,u])=>{ids.push([id,mn===undefined]);
+ return mn===undefined?`<div class="row ck"><input type="checkbox" id="${id}"><label for="${id}">${l}</label></div>`
+ :`<div class="row"><label for="${id}">${l}<b id="v_${id}">${df}${u}</b></label><input type="range" id="${id}" min="${mn}" max="${mx}" step="${mx<=5?.1:1}" value="${df}" data-u="${u}"></div>`}).join('')+'</div>').join('');
+ids.forEach(([id,ck])=>{if(!ck)$(id).oninput=()=>$('v_'+id).textContent=$(id).value+$(id).dataset.u});
+function setv(o){ids.forEach(([id,ck])=>{const e=$(id),d=G.flatMap(g=>g[1]).find(x=>x[0]==id),v=o[id]??(ck?0:d[4]);
+ if(ck)e.checked=!!v;else{e.value=v;e.oninput()}})}
+function val(){const p={};ids.forEach(([id,ck])=>p[id]=ck?$(id).checked:+$(id).value);return p}
+$('pre').innerHTML=Object.keys(P).map(k=>`<button>${k}</button>`).join('');
+[...$('pre').children].forEach(b=>b.onclick=()=>{setv(P[b.textContent]);st('Preset dipilih. Klik “Terapkan efek”.')});
+const st=m=>$('st').textContent=m;
+
+/* ---------- Muat & rekam ---------- */
+async function load(f){
+ try{st('Membaca audio…');ac=ac||new AC();const b=await ac.decodeAudioData(await f.arrayBuffer());
+  sr=b.sampleRate;base=[...Array(Math.min(2,b.numberOfChannels))].map((_,i)=>b.getChannelData(i).slice());
+  res=null;sel=null;$('info').textContent=`${f.name||'Rekaman'} · ${b.duration.toFixed(1)} detik · ${sr} Hz · ${base.length==2?'stereo':'mono'}`;
+  st('Siap. Pilih preset atau atur efek, lalu klik “Terapkan efek”.');draw()}
+ catch(e){st('File tidak bisa dibaca. Coba format lain (wav, mp3, m4a, ogg).')}}
+$('fi').onchange=e=>e.target.files[0]&&load(e.target.files[0]);
+const dz=$('drop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('on')};dz.ondragleave=()=>dz.classList.remove('on');
+dz.ondrop=e=>{e.preventDefault();dz.classList.remove('on');e.dataTransfer.files[0]&&load(e.dataTransfer.files[0])};
+$('rec').onclick=async()=>{
+ if(mr&&mr.state=='recording'){mr.stop();return}
+ try{const s=await navigator.mediaDevices.getUserMedia({audio:true}),ch=[];mr=new MediaRecorder(s);
+  mr.ondataavailable=e=>ch.push(e.data);
+  mr.onstop=()=>{s.getTracks().forEach(t=>t.stop());$('rec').textContent='Rekam dari mikrofon';load(new Blob(ch))};
+  mr.start();$('rec').textContent='■ Berhenti merekam';st('Merekam…')}
+ catch(e){st('Mikrofon tidak bisa diakses. Izinkan akses mikrofon di browser.')}};
+
+/* ---------- Gelombang & pemutar ---------- */
+const cv=$('cv'),dur=()=>base?base[0].length/sr:0;
+function draw(){
+ const W=cv.width=cv.clientWidth*(devicePixelRatio||1),H=cv.height=150*(devicePixelRatio||1),x=cv.getContext('2d'),d=(res||base)?.[0];
+ x.clearRect(0,0,W,H);x.fillStyle='#97a3bd';x.font=`${14*(devicePixelRatio||1)}px sans-serif`;
+ if(!d){x.fillText('Gelombang suara akan tampil di sini',16,H/2);return}
+ const s=d.length/W,m=H/2;x.strokeStyle='#7cc4ff';x.beginPath();
+ for(let i=0;i<W;i++){let lo=0,hi=0;const a=i*s|0,b=Math.min(d.length,(i+1)*s|0),k=Math.max(1,(b-a)/40|0);
+  for(let j=a;j<b;j+=k){const v=d[j];if(v<lo)lo=v;if(v>hi)hi=v}
+  x.moveTo(i,m-hi*m*.95);x.lineTo(i,m-lo*m*.95-1)}
+ x.stroke();
+ if(sel){x.fillStyle='rgba(255,180,84,.25)';x.fillRect(sel[0]/dur()*W,0,(sel[1]-sel[0])/dur()*W,H)}
+ if(playing){const t=ps+ac.currentTime-t0;x.fillStyle='#ffb454';x.fillRect(t/dur()*W,0,2,H)}}
+const x2t=e=>Math.max(0,Math.min(1,e.offsetX/cv.clientWidth))*dur();
+cv.onpointerdown=e=>{if(!base)return;drag=x2t(e);sel=null;cv.setPointerCapture(e.pointerId);draw()};
+cv.onpointermove=e=>{if(drag==null)return;const t=x2t(e);sel=Math.abs(t-drag)>.02?[Math.min(t,drag),Math.max(t,drag)]:null;draw()};
+cv.onpointerup=()=>drag=null;
+addEventListener('resize',draw);
+function stop(){if(src){src.onended=null;try{src.stop()}catch(e){}}playing=false;draw()}
+function play(b){
+ if(!b)return st('Muat audio dulu'+(b===res?' dan klik “Terapkan efek”.':'.'));
+ stop();const buf=ac.createBuffer(b.length,b[0].length,sr);b.forEach((c,i)=>buf.copyToChannel(c,i));
+ const s=src=ac.createBufferSource();s.buffer=buf;s.connect(ac.destination);const[a,e]=sel||[0,buf.duration];
+ s.start(0,a,e-a);t0=ac.currentTime;ps=a;playing=true;s.onended=()=>{if(src===s){playing=false;draw()}};
+ (function L(){draw();if(playing)requestAnimationFrame(L)})()}
+$('pa').onclick=()=>play(base);$('pr').onclick=()=>play(res);$('sp').onclick=stop;
+
+/* ---------- Potong / hapus ---------- */
+function cutArr(c,a,b,keep){if(keep)return c.slice(a,b);const n=new Float32Array(c.length-(b-a));n.set(c.subarray(0,a));n.set(c.subarray(b),a);return n}
+function cut(keep){
+ if(!sel)return st('Seret pada gelombang untuk memilih bagian dulu.');
+ stop();const a=sel[0]*sr|0,b=sel[1]*sr|0;base=base.map(c=>cutArr(c,a,b,keep));res=res&&res.map(c=>cutArr(c,a,b,keep));sel=null;draw();st('Selesai dipotong.')}
+$('crop').onclick=()=>cut(true);$('del').onclick=()=>cut(false);
+$('use').onclick=()=>{if(!res)return st('Belum ada hasil.');base=res;res=null;draw();st('Hasil kini menjadi audio dasar.')};
+
+/* ---------- Pemrosesan ---------- */
+function fft(re,im,inv){const n=re.length;
+ for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+ for(let l=2;l<=n;l<<=1){const a=2*Math.PI/l*(inv?1:-1),wr=Math.cos(a),wi=Math.sin(a),h=l>>1;
+  for(let i=0;i<n;i+=l){let cr=1,ci=0;for(let k=0;k<h;k++){const u=i+k,v=u+h,tr=re[v]*cr-im[v]*ci,ti=re[v]*ci+im[v]*cr;
+   re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}
+ if(inv)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n}}
+// Pengurang noise spektral: profil noise diambil dari bagian paling sunyi
+function denoise(x,s){
+ const N=2048,H=512,w=new Float32Array(N).map((_,i)=>.5-.5*Math.cos(2*Math.PI*i/N)),nf=Math.max(1,Math.ceil((x.length-N)/H)+1),en=[];
+ for(let f=0;f<nf;f++){let e=0;for(let i=0;i<N;i++){const v=x[f*H+i]||0;e+=v*v}en.push([e,f])}
+ en.sort((a,b)=>a[0]-b[0]);const q=en.slice(0,Math.max(1,nf*.15|0)),nz=new Float32Array(N/2+1),re=new Float32Array(N),im=new Float32Array(N);
+ q.forEach(([,f])=>{for(let i=0;i<N;i++){re[i]=(x[f*H+i]||0)*w[i];im[i]=0}fft(re,im);for(let k=0;k<=N/2;k++)nz[k]+=Math.hypot(re[k],im[k])/q.length});
+ const y=new Float32Array(x.length+N);
+ for(let f=0;f<nf;f++){for(let i=0;i<N;i++){re[i]=(x[f*H+i]||0)*w[i];im[i]=0}fft(re,im);
+  for(let k=0;k<=N/2;k++){const m=Math.hypot(re[k],im[k]),g=m>1e-9?Math.max((m-nz[k]*(1+s*2.5))/m,.06):1;
+   re[k]*=g;im[k]*=g;if(k>0&&k<N/2){re[N-k]*=g;im[N-k]*=g}}
+  fft(re,im,true);for(let i=0;i<N;i++)y[f*H+i]+=re[i]*w[i]/1.5}
+ return y.subarray(0,x.length)}
+// Gerbang suara: meredam saat tidak ada orang bicara
+function gate(x,t){const th=10**(t/20),rr=Math.exp(-1/(sr*.12)),y=new Float32Array(x.length);let e=0,g=1;
+ for(let i=0;i<x.length;i++){const a=Math.abs(x[i]);e=a>e?a:e*rr;const tg=e>th?1:.06;g+=(tg-g)*(tg>g?.02:.001);y[i]=x[i]*g}return y}
+// Ubah nada tanpa mengubah durasi (granular dua-tap)
+function pitch(x,r){const W=Math.round(sr*.05),y=new Float32Array(x.length);
+ for(let n=0;n<x.length;n++){let s=0;for(let k=0;k<2;k++){const d=((n*(1-r)+k*W/2)%W+W)%W,p=n-d,i=Math.floor(p);if(i<0)continue;
+  const f=p-i,v=x[i]*(1-f)+(x[i+1]||0)*f,w=Math.sin(Math.PI*d/W);s+=v*w*w}y[n]=s}return y}
+// EQ, kompresor, reverb lewat Web Audio (offline)
+async function fx(ch,p){
+ const L=ch[0].length,oc=new OfflineAudioContext(ch.length,L,sr),b=oc.createBuffer(ch.length,L,sr);ch.forEach((c,i)=>b.copyToChannel(c,i));
+ const s=oc.createBufferSource();s.buffer=b;let n=s;
+ const f=(t,fr,g,q)=>{const z=oc.createBiquadFilter();z.type=t;z.frequency.value=fr;z.gain.value=g||0;z.Q.value=q||.7;n.connect(z);n=z};
+ if(p.hum)[50,100,150,60,120,180].forEach(h=>f('notch',h,0,35));
+ const hp=20+p.focus*1.3,lp=20000-p.focus*150;if(p.focus>0){f('highpass',hp);f('lowpass',lp)}
+ if(p.warm)f('lowshelf',200,p.warm);if(p.pres)f('peaking',3000,p.pres,1);if(p.deess)f('highshelf',7000,-p.deess);
+ if(p.comp>0){const c=oc.createDynamicsCompressor();c.threshold.value=-12-p.comp*.3;c.ratio.value=2+p.comp*.08;c.knee.value=20;c.attack.value=.005;c.release.value=.2;n.connect(c);n=c}
+ const o=oc.createGain();o.gain.value=10**(p.vol/20);o.connect(oc.destination);n.connect(o);
+ if(p.rev>0){const l=sr*1.6|0,ir=oc.createBuffer(2,l,sr);for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<l;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/l,3)}
+  const cv2=oc.createConvolver();cv2.buffer=ir;const wg=oc.createGain();wg.gain.value=p.rev/100*.5;n.connect(cv2);cv2.connect(wg);wg.connect(o)}
+ s.start();const r=await oc.startRendering();return[...Array(ch.length)].map((_,i)=>r.getChannelData(i).slice())}
+
+$('go').onclick=async()=>{
+ if(!base)return st('Muat audio dulu.');stop();const p=val();st('Memproses… mohon tunggu.');$('go').disabled=true;
+ await new Promise(r=>setTimeout(r,40));
+ try{let ch=base.map(c=>c.slice());
+  if(p.nr>0)ch=ch.map(c=>denoise(c,p.nr/100));
+  if(p.gate>0)ch=ch.map(c=>gate(c,-60+p.gate*.4));
+  if(p.pitch)ch=ch.map(c=>pitch(c,2**(p.pitch/12)));
+  ch=await fx(ch,p);
+  if(p.norm){let m=0;ch.forEach(c=>{for(let i=0;i<c.length;i++){const a=Math.abs(c[i]);if(a>m)m=a}});if(m>0)ch.forEach(c=>{for(let i=0;i<c.length;i++)c[i]*=.89/m})}
+  ch.forEach(c=>{const a=p.fi*sr|0,z=p.fo*sr|0;for(let i=0;i<a&&i<c.length;i++)c[i]*=i/a;for(let i=0;i<z&&i<c.length;i++)c[c.length-1-i]*=i/z});
+  res=ch;draw();st('Selesai. Bandingkan dengan “Putar asli” dan “Putar hasil”.')}
+ catch(e){st('Gagal memproses: '+e.message)}
+ $('go').disabled=false};
+
+/* ---------- Unduh WAV ---------- */
+function wav(ch){const n=ch[0].length,c=ch.length,b=new DataView(new ArrayBuffer(44+n*c*2)),s=(o,t)=>[...t].forEach((x,i)=>b.setUint8(o+i,x.charCodeAt(0)));
+ s(0,'RIFF');b.setUint32(4,36+n*c*2,true);s(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,c,true);
+ b.setUint32(24,sr,true);b.setUint32(28,sr*c*2,true);b.setUint16(32,c*2,true);b.setUint16(34,16,true);s(36,'data');b.setUint32(40,n*c*2,true);
+ let o=44;for(let i=0;i<n;i++)for(let k=0;k<c;k++){const v=Math.max(-1,Math.min(1,ch[k][i]));b.setInt16(o,v<0?v*32768:v*32767,true);o+=2}
+ return new Blob([b],{type:'audio/wav'})}
+$('dl').onclick=()=>{const d=res||base;if(!d)return st('Belum ada audio.');
+ const a=document.createElement('a');a.href=URL.createObjectURL(wav(d));a.download=res?'suara-hasil.wav':'suara.wav';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+draw();
+</script>
+</body>
+</html>
